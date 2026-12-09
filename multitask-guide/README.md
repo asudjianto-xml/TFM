@@ -1,4 +1,4 @@
-# Multi-Task Pretraining as Learning a Smoother: A Practical Guide with Notebooks
+# Multi-Task Pretraining as Learning a Smoother: A Practical Guide
 
 Agus Sudjianto and Denis Burakov, December 2026. The guide is in [`guide/guide.pdf`](guide/guide.pdf).
 
