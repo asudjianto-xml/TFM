@@ -1,0 +1,30 @@
+PT-RBF [-2.693 -3.254]
+PT-mix-adapt [-2.695 -2.688 -3.254  0.089 -0.19  -0.097]
+PT-nonstationary [-4.599 -2.626 -3.692 -6.111  1.347]
+NW [-4.28]
+Bilateral-NW [-4.261 -7.545  2.187]
+study PT-RBF
+study PT-mix-adapt
+study PT-nonstationary
+study NW
+study Bilateral-NW
+                     err         err_near         err_away        
+jump               False   True     False   True     False   True 
+method                                                            
+Bilateral-NW      0.2025  0.2814      NaN  1.0485   0.2025  0.2134
+NW                0.2019  0.2821      NaN  1.0653   0.2019  0.2125
+PT-RBF            0.1035  0.1996      NaN  1.1307   0.1035  0.1159
+PT-mix-adapt      0.1035  0.1996      NaN  1.1307   0.1035  0.1159
+PT-nonstationary  0.1082  0.1850      NaN  0.9405   0.1082  0.1172
+                         bias2     var    df_mc      trJ  jac_var
+method           jump                                            
+Bilateral-NW     False  0.0807  0.1175  26.3507  26.4949   0.0242
+                 True   0.1691  0.1180  26.4995  26.5065   0.0278
+NW               False  0.0797  0.1179  26.0497  26.1627   0.0000
+                 True   0.1703  0.1181  26.0958  26.1009   0.0000
+PT-RBF           False  0.0071  0.0923  16.9040  17.0003   0.0000
+                 True   0.1138  0.0924  16.9330  16.9540   0.0000
+PT-mix-adapt     False  0.0072  0.0923  16.9038  16.9999   0.0002
+                 True   0.1138  0.0924  16.9347  16.9558   0.0002
+PT-nonstationary False  0.0069  0.0960  21.1697  21.4451   0.7574
+                 True   0.0903  0.0986  21.7589  21.8140   0.9403

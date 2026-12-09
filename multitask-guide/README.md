@@ -34,7 +34,7 @@ The theory and further experiments are in
 - A. Sudjianto (2026). *Synthetic Pretraining and In-Context Learning as Estimation of a Smoother Across Tasks.*
   SSRN working paper 7804667, <https://papers.ssrn.com/sol3/papers.cfm?abstract_id=7804667>.
 - A. Sudjianto and D. Burakov (2026). *In-Context Learning in Tabular Foundation Models as Learned Kernel
-  Smoothing.* Working paper.
+  Smoothing.* SSRN working paper 7805403, <https://papers.ssrn.com/sol3/papers.cfm?abstract_id=7805403>.
 
 ## The code
 
