@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mtsmooth"
+version = "0.1.0"
+description = "Multi-task pretraining as learning a smoother: kernel ridge regression models, task generators and diagnostics"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = ["numpy", "scipy", "pandas", "matplotlib", "scikit-learn"]
+
+[project.optional-dependencies]
+torch = ["torch"]
+notebooks = ["jupyter", "nbformat", "nbclient", "ipykernel"]
+
+[tool.setuptools]
+packages = ["mtsmooth"]

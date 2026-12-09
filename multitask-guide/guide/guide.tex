@@ -1,0 +1,290 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,booktabs,hyperref,microtype,graphicx,enumitem,xcolor}
+\hypersetup{colorlinks=true,linkcolor=black,citecolor=black,urlcolor=blue!50!black}
+\setlist{itemsep=2pt,topsep=4pt}
+\newcommand{\nb}[1]{\textsf{\small #1}}
+\newcommand{\code}[1]{\texttt{\small #1}}
+\title{Multi-Task Pretraining as Learning a Smoother:\\A Practical Guide with Notebooks}
+\author{Agus Sudjianto and Denis Burakov}
+\date{December 2026}
+\begin{document}
+\maketitle
+\begin{abstract}
+Tabular foundation models are trained on many synthetic datasets and then predict on a new dataset from its rows alone, without further training. This guide explains what such training produces and when to rely on it, using kernel ridge regression as a model in which every step can be computed and inspected. Pretraining on many related datasets learns a rule for averaging the labels of a new dataset. The rule says which observations to treat as similar and how strongly to smooth. Seven notebooks illustrate the results. The rule beats tuning on one's own data when datasets are small. Estimating the prior directly needs fewer datasets than fitting to prediction error, as foundation models are trained. A limited model class caps the accuracy whatever the number of datasets, and pretraining data cleaner than the deployment data lead to undersmoothing. Letting the rule depend on each dataset reduces both problems, and any in-context predictor, including a released foundation model, can be inspected through the response of its predictions to its labels. A case study pretrains a smoother on synthetic credit tables and applies it to five public credit portfolios, and a checklist for practitioners closes the guide. The results summarize two working papers, which contain the theory and further experiments.
+\end{abstract}
+\noindent\textbf{Keywords:} tabular foundation models; in-context learning; multi-task learning; kernel ridge regression; smoothing; model diagnostics.
+
+\section{Introduction}
+A tabular foundation model such as TabPFN \cite{hollmann}, TabICL \cite{tabiclv2} or NVIDIA Kumo Tabular \cite{qu} is a network trained on millions of synthetic regression and classification datasets. At deployment it receives the labeled rows of a new dataset (the \emph{context}) together with unlabeled rows (the \emph{query}) and returns predictions for the query, with no gradient steps on the new data. This is called in-context learning.
+
+For a data scientist the practical issues are what training on many datasets gives the model and when to trust it over a model tuned on one's own data. Studying the network directly does not settle either easily. This guide answers them in a simpler model that has the same structure. Kernel ridge regression (KRR) with a kernel and a penalty shared by all datasets is trained on many datasets and applied in context to a new one, and everything it does can be computed in closed form. Two working papers develop the theory \cite{multitask} and study attention-based smoothers \cite{companion}; the guide states their results without proofs and illustrates each with a notebook.
+
+\paragraph{Material.} The guide comes with a small Python package, \code{mtsmooth}, and seven notebooks, available at \url{https://github.com/asudjianto-xml/TFM/tree/main/multitask-guide}. Each notebook reproduces the figures of one section. Most run in one or two minutes; the case study takes about fifteen. A GPU is used when available and is not required. Table~\ref{tab:notebooks} lists them.
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+Notebook & Topic & Section \\
+\midrule
+\nb{01\_what\_gets\_learned} & What pretraining on many datasets produces & \ref{sec:what} \\
+\nb{02\_when\_it\_helps} & When it beats tuning on one's own data & \ref{sec:when} \\
+\nb{03\_how\_to\_pretrain} & Fitting to prediction error or estimating the prior & \ref{sec:how} \\
+\nb{04\_model\_family\_limits} & Limits set by the model class & \ref{sec:limits} \\
+\nb{05\_mismatch\_and\_filtering} & Mismatch between pretraining and deployment data & \ref{sec:mismatch} \\
+\nb{06\_adapt\_and\_diagnose} & Adapting to each dataset; inspecting any model & \ref{sec:adapt}, \ref{sec:diagnose} \\
+\nb{07\_case\_study\_credit} & Synthetic pretraining for credit portfolios & \ref{sec:case} \\
+\bottomrule
+\end{tabular}
+\caption{Notebooks accompanying the guide.}\label{tab:notebooks}
+\end{table}
+
+\section{What pretraining on many datasets produces}\label{sec:what}
+\subsection{Kernel ridge regression as an in-context predictor}
+Given context inputs $x_1,\ldots,x_n$ with labels $y=(y_1,\ldots,y_n)$, KRR predicts at a new input $x$ by
+\begin{equation}\label{eq:krr}
+\hat f(x)=k(x)^\top (K+\gamma I)^{-1}y=\sum_{j=1}^n w_j(x)\,y_j ,
+\end{equation}
+where $K$ is the matrix of kernel values $k(x_i,x_j)$, $k(x)$ is the vector of $k(x,x_j)$, and $\gamma>0$ is the penalty. The kernel says which observations are similar; the penalty says how much to trust the labels against a smooth fit. The second form of \eqref{eq:krr} shows that each prediction is a weighted sum of the context labels, with weights $w_j(x)$ that depend on the inputs and on $(k,\gamma)$ but not on the labels. Such a rule is called a linear smoother.
+
+In a single dataset, $k$ and $\gamma$ are chosen by cross-validation. In multi-task pretraining they are chosen once, from many datasets, and then frozen. The new dataset enters only through its labels, which the frozen rule averages. Pretraining thus chooses the weights $w_j(x)$ as functions of the inputs, and in-context learning computes them for the new dataset and applies them to its labels.
+
+\subsection{What the rule can encode}
+The best linear smoother for a population of datasets is known \cite{wiener,rasmussen}. If the functions $f$ behind the datasets have covariance $C(x,x')=\mathbb E[f(x)f(x')]$ and the noise variance is $\sigma^2$, the best kernel is $C$ and the best penalty is $\sigma^2$. Pretraining is therefore an estimate of the typical covariance of the functions and of the noise level, made from many datasets. This is empirical Bayes \cite{robbins,morris}.
+
+Notebook~1 makes this concrete. Each dataset is a noisy sample of a random mix of the same few frequencies. Frequencies 1 and 2 carry most of the signal, 5 and 6 carry some, 3 and 4 carry little and higher ones none. A single dataset cannot reveal this structure; 64 datasets can. A ``spectral'' kernel with one weight per frequency, estimated from the 64 datasets, recovers it (Figure~\ref{fig:nb01}a). A Gaussian kernel, the most common default, has a single bandwidth and cannot represent a gap at frequencies 3 and 4. Panel (b) shows the resulting weights on the labels of a new dataset. The Gaussian kernel puts a positive bump around the query point. The learned spectral kernel puts wavy, partly negative weights that match those of the Bayes-optimal rule. On 200 new datasets its error is within 1\% of the optimum, against 87\% above for the pretrained Gaussian kernel and 189\% for a Gaussian kernel tuned on each dataset alone.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.5\linewidth]{figures/nb01_spectrum.pdf}\\[4pt]
+\includegraphics[width=0.95\linewidth]{figures/nb01_weights.pdf}
+\caption{Notebook 1. Top: signal variance by frequency, true and estimated from 64 datasets. Bottom: (a) weights each method puts on the labels of a new dataset when predicting at $x=0.5$, and (b) the resulting fits.}\label{fig:nb01}
+\end{figure}
+
+A pretrained model therefore carries a prior over functions and a noise level. On a new dataset it averages labels according to that prior. Its predictions can be better than those of any model tuned on the dataset alone because the prior contains information the dataset does not, and they can be worse when the prior does not fit the dataset.
+
+\section{When pretraining helps}\label{sec:when}
+Notebook~2 compares three approaches as the size $n$ of the new dataset grows: a Gaussian kernel tuned on the dataset by exact leave-one-out (LOO) error, a spectral kernel pretrained on $T=4$, 16 or 64 related datasets, and the Bayes oracle that knows the true prior (Figure~\ref{fig:nb02}).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.9\linewidth]{figures/nb02_curves.pdf}
+\caption{Notebook 2. (a) Error against the size of the new dataset. (b) Error relative to the Bayes oracle.}\label{fig:nb02}
+\end{figure}
+
+The figure shows three patterns that the theory of \cite{multitask} explains.
+\begin{itemize}
+\item Pretraining helps most for small datasets. Tuning on the dataset alone is 2.6 to 3.9 times the oracle error for $n\le 50$ and approaches the oracle slowly as $n$ grows. The pretrained smoother is within 10\% of the oracle at every $n$ with four pretraining datasets and within 3\% with 16 or 64.
+\item These results use an efficient estimate of the prior. The prior is estimated directly, by empirical Bayes, from pretraining datasets that each have 50 more rows than the new context. Section~\ref{sec:how} shows that fitting to prediction error, as foundation models are trained, needs many more datasets for the same accuracy.
+\item No pretrained smoother does better than the oracle, whose error is set by the noise and by the size of the new dataset. More pretraining datasets only close the gap to it.
+\end{itemize}
+In the theory of \cite{multitask}, the excess error of a smoother estimated from $T$ datasets behaves like $c(n)/T$. The constant $c(n)$ depends on the context size and the signal-to-noise ratio, so the number of pretraining datasets and the size of the new dataset play different roles. Results of this type are known from meta-learning \cite{denevi,konobeev} and from in-context learning theory \cite{wu,jeon}.
+
+\section{How the shared smoother should be fitted}\label{sec:how}
+There are two ways to learn the shared kernel from many datasets. The first estimates the prior directly, by empirical Bayes. Each dataset's frequency coefficients are fitted by least squares, the residuals give the noise level, and the mean square of the coefficients across datasets, minus the part due to noise, gives the signal variance at each frequency. The second fits the smoother to prediction error. Each dataset is split into context and query rows, and the kernel and penalty are chosen to predict the query rows best from the context rows. Foundation models are trained this way, and the approach works for any model class and any data generator.
+
+The predictive approach is more general and less efficient. Notebook~3 compares the two for the spectral kernel (Figure~\ref{fig:nb03}). Over ten replicates, the median excess error of both falls roughly in proportion to $1/T$. That of fitting to prediction error is 6.1 to 8.5 times larger at context size 20 and 6.3 to 11.4 times larger at context size 100, so it needs many more datasets for the same accuracy. The predictive fit also fails badly now and then. At context size 100 with 128 datasets one replicate has excess error 0.41, which raises the mean over the ten replicates to 0.055 against a median of 0.018.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.75\linewidth]{figures/nb03_methods.pdf}
+\caption{Notebook 3. Excess error over the oracle of a spectral kernel estimated directly by empirical Bayes (blue) and fitted to context-to-query prediction error (orange), for two context sizes; medians over 10 replicates.}\label{fig:nb03}
+\end{figure}
+
+In the theory, the predictive estimator's constant is larger by a factor that grows with the context size times the signal-to-noise ratio \cite{multitask}. Over the two context sizes of the notebook the ratio is larger at 100 only with 128 datasets, so the notebook does not show this growth. The main paper's experiment with random inputs finds the same ordering, with excess risk smaller by a factor of 3.6 to 13.5 for the empirical-Bayes fit, and shows that a less efficient direct estimate, based on products of pairs of labels, loses most of this advantage. Meta-learning theory finds the same trade-off between a train--validation split and using all of each task's data \cite{baichen}, as does the comparison of cross-validation with maximum likelihood for Gaussian-process hyperparameters \cite{bachoc}.
+
+When building one's own multi-task model on a modest number of related datasets, estimate the shared prior directly if the model allows it, for example a covariance pooled across datasets. When it does not, as with a neural network trained on a simulator, expect to need many more datasets than a direct estimate would need.
+
+\section{When more pretraining data cannot help}\label{sec:limits}
+A pretrained model learns the best smoother within its own class. If the right smoother lies outside the class, more pretraining data does not reach it. Notebook~4 pretrains a Gaussian kernel and a spectral kernel on the band-limited datasets of Notebook~1 (Figure~\ref{fig:nb04}). With 64 pretraining datasets the spectral kernel stays within 1\% of the oracle at every size; with 4 it is 8\% above at $n=200$. The Gaussian kernel stays 40\% to 100\% above the oracle, and adding pretraining datasets does not move it. At $n=200$ it is 1.50 times the oracle with 4 datasets and with 256. Over this range its ratio to the oracle falls from 2.0 at $n=20$ to 1.4 at $n=400$.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.8\linewidth]{figures/nb04_limits.pdf}
+\caption{Notebook 4. Error relative to the oracle of pretrained Gaussian and spectral kernels: (a) against the size of each dataset with 64 pretraining datasets, (b) against the number of pretraining datasets at $n=200$.}\label{fig:nb04}
+\end{figure}
+
+A related family behaves differently. For Gaussian convolution with one bandwidth, which is Nadaraya--Watson smoothing on evenly spaced inputs, the rate loss on signals with finitely many frequencies is classical \cite{tsybakov,politis}. Its error falls like $n^{-4/5}$ while the optimum falls like $n^{-1}$, so the ratio grows like $n^{1/5}$, and for the spectrum used here the main paper computes it exactly, rising from 1.4 at $n=10$ to 3.2 at $n=2560$ \cite{multitask}. KRR with a Gaussian kernel and a free penalty, the family of the notebook, is not covered by this rate, and over the sizes shown its ratio falls. For both families the cost is set by the class and does not fall with more pretraining datasets. In a foundation model the class is set by the architecture. A richer class can represent better smoothers, and it also needs more pretraining data and, as the next section shows, data that resemble the deployment data.
+
+\section{When the pretraining data differ from one's own}\label{sec:mismatch}
+Synthetic generators usually filter the datasets they produce. The generator used to train Kumo, for example, keeps a dataset only if a quick tree ensemble can predict its target \cite{sdm}. Such a filter mainly removes noisy datasets. A smoother pretrained on the remaining datasets learns that labels are reliable and therefore uses a small penalty. On noisier deployment data it undersmooths.
+
+Notebook~5 reproduces this effect with a simplified filter on datasets whose noise variance ranges from 0.1 to 50. The filter keeps almost every dataset with noise variance below 3 and rejects most of those above 10, and the median noise variance of the accepted ones is half that of all datasets. A single penalty learned on filtered datasets is about five times smaller than one learned without filtering (0.32 against 1.78). Figure~\ref{fig:nb05} shows the consequence on unfiltered deployment data, split into thirds by noise level.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.36\linewidth]{figures/nb05_filter.pdf}\hfill
+\includegraphics[width=0.6\linewidth]{figures/nb05_mismatch.pdf}
+\caption{Notebook 5. Left: share of datasets rejected by the filter against their noise variance. Right: error relative to the oracle by noise level of the deployment dataset, for a single learned penalty and for a penalty computed from a noise estimate, each pretrained with and without the filter.}\label{fig:nb05}
+\end{figure}
+
+No single penalty suits datasets whose noise differs by orders of magnitude. The unfiltered penalty is a compromise that oversmooths clean datasets (12 times the oracle error in the lowest noise third), and the filtered penalty undersmooths noisy ones (2.8 times the oracle error in the highest third). A penalty that follows a simple noise estimate from each dataset fixes most of this. The estimate is half the mean squared difference between labels of neighbouring points, and the rule $\log\gamma=d_0+d_1\log\hat V$ is learned across datasets. The learned slope is close to one in both cases (0.95 and 0.96), so the penalty scales with the noise variance, and the overall error falls to about 1.5 to 1.6 times the oracle whether or not the pretraining data were filtered.
+
+Before trusting a pretrained model, compare the noise level and size of one's data with what the model was pretrained on. Data noisier than the pretraining data will tend to be undersmoothed. A well-regularized model tuned on one's own data is a useful check. In one's own multi-task models, let regularization depend on statistics of each dataset, such as a noise estimate, instead of fixing it.
+
+\section{Adapting to each dataset}\label{sec:adapt}
+Real collections of datasets are mixtures. Some relationships are linear, some additive, some involve interactions or thresholds, and one pretrained kernel is then a compromise. A simple remedy combines several candidate kernels on each new dataset with weights proportional to $\exp(-\mathrm{LOO}_k/\tau)$, where $\mathrm{LOO}_k$ is the exact leave-one-out error of candidate $k$ on that dataset. The penalties of the candidates and the temperature $\tau$ are learned across datasets. This is aggregation by exponential weights \cite{leung,dalalyan}, used as an in-context rule.
+
+Notebook~6 generates datasets with four inputs and 25 rows from four families (linear, additive, interaction and partition functions), with four candidate kernels (linear, additive, Gaussian with interactions, and isotropic Gaussian). Table~\ref{tab:families} reports the errors.
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+Method & linear & additive & interaction & partition & all \\
+\midrule
+Tuned on each dataset (kernel chosen by LOO) & 0.175 & 0.249 & 0.593 & 0.938 & 0.489 \\
+One pretrained kernel & 0.220 & 0.239 & 0.668 & 0.717 & 0.461 \\
+LOO-weighted kernels, pretrained & \textbf{0.163} & \textbf{0.232} & \textbf{0.549} & \textbf{0.695} & \textbf{0.410} \\
+\midrule
+Told the family (benchmark) & 0.123 & 0.184 & 0.467 & 0.689 & 0.366 \\
+\bottomrule
+\end{tabular}
+\caption{Notebook 6, Part A. Error on held-out rows by function family, 25 rows per dataset (functions scaled to variance one).}\label{tab:families}
+\end{table}
+
+LOO-weighted aggregation does better than choosing one kernel per dataset by LOO, which is unreliable with 25 rows, and better than one pretrained kernel. It closes part of the gap to the benchmark that is told each dataset's family, and its weights shift with the family. Datasets from the linear family put the most weight on the linear kernel, and those from the interaction family put 82\% on the isotropic Gaussian kernel (Notebook~6 tabulates the weights). With 100 rows per dataset, LOO selection on each dataset alone has error 0.160, the same as the benchmark, and LOO-weighted aggregation has 0.166. The dataset then carries enough information to choose its own kernel.
+
+\section{Inspecting any in-context predictor}\label{sec:diagnose}
+Every in-context predictor maps context labels to predictions. Moving one label slightly and recording the change in a prediction gives the weight that prediction puts on that label, $w_j(x)=\partial\hat f(x)/\partial y_j$. For a linear smoother such as \eqref{eq:krr} these are exactly the weights $w_j(x)$. For other models they are local sensitivities. Three summaries are useful \cite{stein,ye,efron04}.
+\begin{itemize}
+\item \textbf{Effective degrees of freedom}, $\sum_i \partial \hat f(x_i)/\partial y_i$: about 1 for a constant fit and about $n$ for interpolation.
+\item \textbf{Share of negative weight}: how much a prediction depends on labels pulling against it. Optimal smoothers for smooth or oscillating functions have some negative weight; pure local averages have none.
+\item \textbf{Change of the weights between two noise draws}: zero for a fixed linear smoother and positive for models whose averaging depends on the labels, such as models tuned on the dataset, tree ensembles and foundation models.
+\end{itemize}
+The function \code{label\_jacobian} of \code{mtsmooth.diagnostics} computes these weights for any function \code{predict(Xc, yc, Xq)} by central differences, so the same diagnostics apply to KRR, to scikit-learn models refitted on each context and to a foundation model queried with perturbed labels. Figure~\ref{fig:nb06} and Table~\ref{tab:diag} show them on a one-dimensional dataset with 60 rows.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.95\linewidth]{figures/nb06_weights.pdf}
+\caption{Notebook 6, Part B. Weight each model puts on each context label when predicting at $x=0.5$ (dotted line), with its effective degrees of freedom.}\label{fig:nb06}
+\end{figure}
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Model & degrees of freedom & negative share & change between noise draws \\
+\midrule
+KRR, pretrained & 15.5 & 0.23 & 0.00 \\
+KRR, tuned on the dataset & 16.8 & 0.24 & 0.96 \\
+10 nearest neighbours & 6.0 & 0.00 & 0.00 \\
+Random forest & 21.5 & 0.12 & 0.82 \\
+Gradient boosting & 32.6 & 0.31 & 1.15 \\
+Kumo Tabular & 45.9 & 0.31 & 0.74 \\
+\bottomrule
+\end{tabular}
+\caption{Notebook 6, Part B. Diagnostics on a one-dimensional dataset with 60 rows and noise variance 0.5.}\label{tab:diag}
+\end{table}
+
+The pretrained KRR and nearest neighbours have fixed weights, so their weights do not change between noise draws. KRR tuned on the dataset, the tree ensembles and Kumo adapt to the labels. Kumo uses about 46 degrees of freedom on 60 rows, the most in this comparison, and 31\% of its absolute weight is negative. Earlier studies of Kumo in one dimension also found label weights of both signs that change with the noise draw, and more degrees of freedom than tuned linear smoothers on smooth functions \cite{kumo1d,book}. For tree ensembles a small change in one label can move a split, so their weights include contributions from distant labels. They should be read as sensitivities of the prediction, not as a fixed averaging kernel.
+
+These diagnostics need only the ability to call the model. They show where a prediction gets its information and how hard the model fits, and they can be compared with those of a well-understood smoother on the same data. A model that uses many more degrees of freedom than a well-tuned smoother on noisy data is likely to be undersmoothing.
+
+\section{Case study: synthetic pretraining for credit portfolios}\label{sec:case}
+Notebook~7 asks whether a smoother pretrained only on synthetic tables helps on real data. The model is Gaussian-kernel KRR with one length scale and one ridge value, fitted to 0/1 default labels, so its pretraining objective is the Brier score. Its settings are pretrained on 128 tables from a synthetic credit prior, which draws one to four correlated latent risk factors per table, makes each column a noisy reading of one factor in the form of a score, an amount, a count, a ratio or a flag, and draws defaults from log-odds built from the factors, with a default rate between 1\% and 50\%. The settings are then applied without change to five public credit portfolios from OpenML: Give Me Some Credit (default rate 6.7\%), Taiwan credit card default (22.1\%), FICO HELOC (52.2\%), German credit (30.0\%) and a vehicle-loan portfolio (21.7\%). Each portfolio gives 100 tasks of $n$ context loans and 250 test loans, and inputs are standardized on the context. The experiment is that of Chapter~6 of \cite{book}, with the same code and random streams, so its KRR results agree with that chapter. Ranking is measured by the Gini coefficient, $2\,\mathrm{AUC}-1$, where AUC is the probability that a defaulted loan is scored above a repaid one. Differences below are paired over the tasks of each portfolio.
+
+\begin{table}[h]
+\centering\small\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+& \multicolumn{3}{c}{Gini coefficient} & \multicolumn{3}{c}{Brier score} \\
+\cmidrule(lr){2-4}\cmidrule(l){5-7}
+Method & $n=50$ & 100 & 200 & $n=50$ & 100 & 200 \\
+\midrule
+KRR tuned on the context & 0.282 & 0.333 & 0.402 & 0.1729 & 0.1631 & 0.1545 \\
+KRR pretrained, generic prior & 0.309 & 0.316 & 0.404 & 0.1675 & 0.1642 & 0.1541 \\
+KRR pretrained, credit prior & 0.327 & 0.375 & 0.427 & 0.1655 & 0.1586 & 0.1527 \\
+KRR pretrained, other four portfolios & 0.323 & 0.370 & 0.422 & 0.1678 & 0.1591 & 0.1531 \\
+KRR pretrained, same portfolio & 0.328 & 0.375 & 0.427 & 0.1638 & 0.1575 & 0.1521 \\
+Logistic regression, penalty from the credit prior & 0.325 & 0.367 & 0.417 & 0.1652 & 0.1592 & 0.1533 \\
+Gradient boosting fitted to the context & 0.270 & 0.342 & 0.422 & 0.1960 & 0.1718 & 0.1566 \\
+Kumo Tabular & 0.340 & 0.406 & 0.472 & 0.1702 & 0.1572 & 0.1476 \\
+\bottomrule
+\end{tabular}
+\caption{Notebook 7. Means over the five portfolios of the mean over 100 tasks per portfolio.}\label{tab:credit}
+\end{table}
+
+Table~\ref{tab:credit} and Figure~\ref{fig:nb07} show the results. The credit prior chose a length scale of 1.47 and a ridge value of 1.78 at each context size. Its Gini coefficient was higher than that of KRR tuned on each context by 0.045, 0.042 and 0.025 for 50, 100 and 200 loans, and its Brier score lower, in all five portfolios at each size; the standard errors of the per-portfolio differences were at most 0.019. A generic synthetic prior, with independent Gaussian columns, a random smooth log-odds and balanced classes, chose shorter length scales and did not improve consistently on tuning. Its Gini coefficient was 0.027 higher at 50 loans, 0.017 lower at 100 and 0.002 higher at 200, and below that of the credit prior by 0.018, 0.059 and 0.023, in all five portfolios at each size. Settings pretrained on other loans of the same portfolio, which use data of the target, had Gini coefficients within 0.001 of those of the credit prior on average and Brier scores lower by 0.0006 to 0.0017. The gain therefore depended on the credit structure of the prior.
+
+Logistic regression with its penalty pretrained on the credit prior had Gini coefficients 0.003 to 0.010 below those of the KRR, and gradient boosting fitted to each context was the least accurate model at 50 loans and close to the KRR at 200. Kumo, which is applied here to the 0/1 labels as a regression model with the mean of its predicted quantiles as the score, had the highest Gini coefficient at every size, above the KRR with credit settings by 0.012, 0.031 and 0.045 and higher in three, four and four of the five portfolios. The KRR was higher on the vehicle loans at every size. In Brier score the KRR was lower at 50 loans, by 0.0047, and Kumo at 200, by 0.0051. Kumo has many more shared parameters than two settings, and its advantage grew with the number of context loans.
+
+Two smoothers pretrained on synthetic data thus did well here, in different ways. With two settings the prior needs only to resemble credit tables in a few broad respects, and a generic prior that does not falls back to the level of tuning on each context. A foundation model with a broad prior uses additional loans better. The German credit portfolio has 1000 loans, and its evaluation tasks are drawn from 500 of them, so they overlap heavily and its standard errors understate the uncertainty.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/nb07_credit.pdf}
+\caption{Notebook 7. (a) Mean Gini coefficient over the five portfolios against the number of context loans. (b) Gini coefficient of KRR with settings pretrained on the credit prior minus that with settings pretrained on the generic prior, by portfolio.}\label{fig:nb07}
+\end{figure}
+
+\section{A checklist for practitioners}\label{sec:checklist}
+\begin{enumerate}
+\item \textbf{Size.} In the notebooks, pretrained smoothers gained most over tuning on the dataset alone with 20 to 100 rows, and the gain shrank as the rows grew. Measure where this happens for one's own data rather than assume it.
+\item \textbf{Resemblance.} A pretrained model carries a prior. Compare one's data with what the model was pretrained on: number of features, kinds of relationships, and above all noise level. Filtered synthetic pretraining favours clean data.
+\item \textbf{Noise.} Estimate the noise in one's data (for example, from the LOO error of a simple model or from differences between neighbouring labels). If it is high relative to the signal, check the pretrained model against a well-regularized baseline.
+\item \textbf{Baselines.} Always compare with a model tuned on one's own data by cross-validation, on held-out rows, at the actual dataset size.
+\item \textbf{Related datasets.} If one has many related datasets (regions, stores, products, patients), or a synthetic generator that resembles them, a simple smoother pretrained on them is a strong and cheap baseline. In the credit case it was below Kumo in most portfolios.
+\item \textbf{Adaptation.} When datasets differ in kind, combine candidate models on each dataset by their LOO error instead of fixing one model. Let regularization follow a noise estimate.
+\item \textbf{Fitting one's own multi-task model.} Estimate the shared prior directly when possible. Fitting to context-to-query prediction error is more general and needs more datasets.
+\item \textbf{Inspection.} Compute label weights and effective degrees of freedom for any model on a few datasets. They reveal undersmoothing and show which observations drive a prediction.
+\end{enumerate}
+
+\section{Where the results come from}
+The finite-task theory, the cost of predictive fitting, the cost of restricting the smoother to one bandwidth, the decomposition of deployment risk into finite pretraining, mismatch and restriction, and the experiments with the Kumo generator and filter are in \cite{multitask}, together with references to the earlier work they build on. The view of attention as a learned kernel smoother, closed-form bandwidths and response-dependent heads are in \cite{companion}. Measurements of Kumo's label weights, degrees of freedom and attention as a smoother are in \cite{kumo1d,kumolinear}, and the book \cite{book} develops kernels, attention, Kumo's architecture and model diagnostics at length. The credit experiment of Section~\ref{sec:case} is that of Chapter~6 of the book, run with the same code and random streams. Both papers cite the related literature in empirical Bayes, meta-learning, in-context learning and nonparametric smoothing.
+
+\appendix
+\section{The \texttt{mtsmooth} package}\label{app:api}
+All models share the interface \code{predict(Xc, yc, Xq)}, which returns predictions for the query inputs \code{Xq} given context inputs \code{Xc} and labels \code{yc}. Models with shared parameters are pretrained with \code{fit\_tasks(tasks)}, where each task is a dictionary with entries \code{Xc}, \code{yc}, \code{Xq} and \code{yq}.
+
+\begin{center}\small
+\begin{tabular}{@{}p{0.33\linewidth}p{0.6\linewidth}@{}}
+\toprule
+Object & Purpose \\
+\midrule
+\code{FixedKRR(kernel, gamma)} & KRR with a given kernel and penalty. \\
+\code{TunedKRR(kernels)} & Kernel and penalty chosen on each context by exact LOO. \\
+\code{PretrainedKRR(kernels)} & One kernel and penalty chosen on many tasks by query error. \\
+\code{SpectralKRR(method)} & Spectral kernel pretrained by moments or by prediction error. \\
+\code{AdaptivePenalty(kernel)} & Penalty $\log\gamma=d_0+d_1\log\hat V$ from a noise estimate. \\
+\code{LOOAggregate(kernels)} & Candidate kernels weighted by LOO error on each context. \\
+\code{Standardized(model)} & Standardizes context labels before predicting. \\
+\code{SklearnInContext(est)} & Refits a scikit-learn estimator on each context. \\
+\code{tfm.kumo\_predictor()} & Kumo Tabular as an in-context predictor (optional). \\
+\code{diagnostics.label\_jacobian} & Label weights by central differences. \\
+\code{diagnostics.effective\_dof} & Effective degrees of freedom. \\
+\code{tasks.band\_tasks}, \code{family\_tasks} & Task generators used in Notebooks 1 to 6. \\
+\code{credit.credit\_run} & The credit experiment of Notebook 7. \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{thebibliography}{99}\small
+\bibitem{multitask} Sudjianto, A. (2026). Synthetic pretraining and in-context learning as estimation of a smoother across tasks. SSRN working paper 7804667. \url{https://papers.ssrn.com/sol3/papers.cfm?abstract_id=7804667}.
+\bibitem{companion} Sudjianto, A. and Burakov, D. (2026). In-context learning in tabular foundation models as learned kernel smoothing. Working paper, December 2026.
+\bibitem{hollmann} Hollmann, N., M\"uller, S., Eggensperger, K. and Hutter, F. (2023). TabPFN: A transformer that solves small tabular classification problems in a second. ICLR.
+\bibitem{tabiclv2} Qu, J., Holzm\"uller, D., Varoquaux, G. and Le Morvan, M. (2026). TabICLv2: A better, faster, scalable, and open tabular foundation model. ICML, PMLR 306.
+\bibitem{kumo1d} Sudjianto, A. (2026). A tabular foundation model as a one-dimensional smoother: equivalent weights, response adaptation and noise reduction. Manuscript, November 2026.
+\bibitem{kumolinear} Sudjianto, A. (2026). Linear and adaptive smoothing in a tabular foundation model. Manuscript, November 2026.
+\bibitem{book} Sudjianto, A. (2026). Tabular foundation models from first principles: kernels, attention, interpretability and model diagnostics. Book manuscript.
+\bibitem{qu} Qu, J., Hudovernik, V., Jurkovi\v{c}, M., et al.\ (2026). NVIDIA Kumo Tabular: Pushing the accuracy-efficiency frontier for tabular prediction. arXiv:2611.23001.
+\bibitem{sdm} NVIDIA (2026). Structured Data Models. \url{https://github.com/NVIDIA/structured-data-models}.
+\bibitem{wiener} Wiener, N. (1949). \emph{Extrapolation, Interpolation, and Smoothing of Stationary Time Series}. MIT Press.
+\bibitem{rasmussen} Rasmussen, C. E. and Williams, C. K. I. (2006). \emph{Gaussian Processes for Machine Learning}. MIT Press.
+\bibitem{robbins} Robbins, H. (1956). An empirical Bayes approach to statistics. \emph{Proc.\ Third Berkeley Symp.\ Math.\ Statist.\ Probab.}, 1, 157--163.
+\bibitem{morris} Morris, C. N. (1983). Parametric empirical Bayes inference: Theory and applications. \emph{JASA}, 78, 47--55.
+\bibitem{denevi} Denevi, G., Ciliberto, C., Stamos, D. and Pontil, M. (2018). Learning to learn around a common mean. NeurIPS.
+\bibitem{konobeev} Konobeev, M., Kuzborskij, I. and Szepesv\'ari, C. (2021). A distribution-dependent analysis of meta learning. ICML.
+\bibitem{wu} Wu, J. et al.\ (2024). How many pretraining tasks are needed for in-context learning of linear regression? ICLR.
+\bibitem{jeon} Jeon, H. J., Lee, J. D., Lei, Q. and Van Roy, B. (2024). An information-theoretic analysis of in-context learning. ICML.
+\bibitem{baichen} Bai, Y., Chen, M., Zhou, P., Zhao, T., Lee, J. D., Kakade, S., Wang, H. and Xiong, C. (2021). How important is the train-validation split in meta-learning? ICML.
+\bibitem{bachoc} Bachoc, F. (2013). Cross validation and maximum likelihood estimations of hyper-parameters of Gaussian processes with model misspecification. \emph{Computational Statistics \& Data Analysis}, 66, 55--69.
+\bibitem{tsybakov} Tsybakov, A. B. (2009). \emph{Introduction to Nonparametric Estimation}. Springer.
+\bibitem{politis} Politis, D. N. and Romano, J. P. (1999). Multivariate density estimation with general flat-top kernels of infinite order. \emph{J.\ Multivariate Analysis}, 68, 1--25.
+\bibitem{leung} Leung, G. and Barron, A. R. (2006). Information theory and mixing least-squares regressions. \emph{IEEE Trans.\ Inf.\ Theory}, 52, 3396--3410.
+\bibitem{dalalyan} Dalalyan, A. S. and Tsybakov, A. B. (2008). Aggregation by exponential weighting, sharp PAC-Bayesian bounds and sparsity. \emph{Machine Learning}, 72, 39--61.
+\bibitem{stein} Stein, C. M. (1981). Estimation of the mean of a multivariate normal distribution. \emph{Ann.\ Statist.}, 9, 1135--1151.
+\bibitem{ye} Ye, J. (1998). On measuring and correcting the effects of data mining and model selection. \emph{JASA}, 93, 120--131.
+\bibitem{efron04} Efron, B. (2004). The estimation of prediction error: Covariance penalties and cross-validation. \emph{JASA}, 99, 619--632.
+\end{thebibliography}
+\end{document}
